@@ -9,12 +9,13 @@ Credentials stay here; the GBA and the ROM never see them.
 The OpenRouter models on offer are listed in online-models.txt.
 
 Bytes on the wire. GBA to bridge: ENQ hello, FF new conversation, CAN stop, DC1 list models, DC2 + (32 + n) use model n,
-text + ETX a message. Bridge to GBA: SOH name ETX (after hello or a model change), GS mark name TAB source LF ... ETX model list,
-then for a reply: text, US status ETX, SO + 512 palette bytes + 240x160 pixels, NAK text EOT error, EOT end, SYN still working."""
+text + ETX a message, DC3 list saved chats, DC4 + (32 + n) open one, EM + (32 + n) delete one. Bridge to GBA: SOH name ETX (after hello or a model change), GS mark name TAB source LF ... ETX model list or, with dates, the chats,
+then for a reply: text, US status ETX, SO + 512 palette bytes + 240x160 pixels, NAK text EOT error, EOT end, SYN still working.
+An opened chat is SOH name ETX, then RS what the player said, FS a reply, SUB a picture note, NAK a remark, SO its last picture, EOT."""
 import argparse, atexit, base64, io, json, os, queue, re, shlex, shutil, signal, socket, subprocess, sys, tempfile, threading, time, unicodedata
 import urllib.error, urllib.request
 
-SOH, ETX, EOT, ENQ, FF, SO, DC1, DC2, NAK, SYN, CAN, GS, US = 1, 3, 4, 5, 12, 14, 17, 18, 21, 22, 24, 29, 31
+SOH, ETX, EOT, ENQ, FF, SO, DC1, DC2, DC3, DC4, NAK, SYN, CAN, EM, SUB, FS, GS, RS, US = 1, 3, 4, 5, 12, 14, 17, 18, 19, 20, 21, 22, 24, 25, 26, 28, 29, 30, 31
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SYSTEM = ("You are chatting with someone typing on a Game Boy Advance. The screen shows 28 columns by 17 rows. "
           "Reply in plain ASCII with no markdown, lists or emoji. Keep it under 60 words unless asked for more. ")
@@ -309,8 +310,59 @@ class ChatGPT:
                 return
 
 
+class Chats:
+    """Saved conversations, one JSON file each, readable only by this user. With no folder they last until the bridge stops."""
+    SHOWN = 32  # the menu on the GBA holds this many
+    NOTHING = "(no reply)"
+
+    def __init__(self, folder): self.dir, self.mem = folder, {}
+    def new(self): return {"id": time.strftime("%Y%m%d-%H%M%S-") + os.urandom(2).hex(), "updated": 0, "model": "", "messages": [], "pictures": []}
+    def path(self, chat): return os.path.join(self.dir, chat["id"] + ".json")
+    def save(self, chat):
+        if all(m["content"] == self.NOTHING for m in chat["messages"] if m["role"] == "assistant"): return  # nothing was answered yet
+        chat["updated"] = time.time()
+        if not self.dir: self.mem[chat["id"]] = chat; return
+        os.makedirs(self.dir, mode=0o700, exist_ok=True)
+        tmp = self.path(chat) + ".tmp"
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f: json.dump(chat, f, indent=1)
+        os.replace(tmp, self.path(chat))  # a crash leaves the old file or the new one, never half of one
+    def delete(self, chat):
+        self.mem.pop(chat["id"], None)
+        if self.dir and os.path.exists(self.path(chat)): os.remove(self.path(chat))
+    def recent(self):
+        got = list(self.mem.values())
+        for n in sorted(os.listdir(self.dir)) if self.dir and os.path.isdir(self.dir) else []:
+            if not n.endswith(".json"): continue
+            try:
+                c = json.load(open(os.path.join(self.dir, n))); c["id"] = n[:-5]
+                assert c["messages"] and all(m["role"] in ("user", "assistant") and isinstance(m["content"], str) for m in c["messages"])
+                float(c["updated"]), c["model"], [(int(i), str(f)) for i, f in c["pictures"]]; got.append(c)
+            except (OSError, ValueError, KeyError, TypeError, AssertionError): print(f"Skipping a saved chat that cannot be read: {n}")
+        return sorted(got, key=lambda c: -c["updated"])[:self.SHOWN]
+    @staticmethod
+    def label(chat):
+        t = " ".join(ascii_only(chat["messages"][0]["content"]).split()) or "(untitled)"
+        when, now = time.localtime(chat["updated"]), time.localtime()
+        day = "%H:%M" if when[:3] == now[:3] else "%b %d" if when[0] == now[0] else "%Y"
+        return (t if len(t) < 20 else t[:17].rstrip() + "..") + "\t" + time.strftime(day, when)
+    @classmethod
+    def replay(cls, chat, picture=True, room=3300):
+        """The end of a conversation as the bytes the GBA redraws it from. Its screen buffer holds 127 lines of 28."""
+        out, ms = [], chat["messages"]; last = chat["pictures"][-1][0] if picture and chat["pictures"] else -1
+        for i in range(len(ms) - 1, -1, -1):
+            t, b = ms[i]["content"], b""
+            for part in re.split(r"(\[you showed a picture(?:: .*?)?\])", t, flags=re.S) if ms[i]["role"] == "assistant" else [t]:
+                if part.startswith("[you showed a picture"): b += bytes([SUB]) + (b"[picture: see the menu]" if i == last else b"[picture]")
+                elif part.strip(): b += bytes([RS if ms[i]["role"] == "user" else FS]) + ascii_only(part.strip()).encode()
+            cost = sum(28 + len(l) * 5 // 4 for l in b.split(b"\n"))  # word wrap wastes some of each line
+            if out and cost > room: out.append(bytes([NAK]) + b"- earlier part not shown -"); break
+            if cost > room: b = b[:1] + b"..." + b[-2000:]
+            room -= cost; out.append(b)
+        return b"".join(reversed(out))
+
+
 class Router:
-    """Every model from every backend in one list, sharing one conversation."""
+    """Every model from every backend in one list, sharing one conversation at a time."""
     STATE = os.path.join(ROOT, "build", "last-model")
     DRAW_WITH = "google/gemini-3.1-flash-image"
 
@@ -330,7 +382,9 @@ class Router:
         self.openrouter = next((x[0] for x in made if x and isinstance(x[0], OpenRouter)), None)
         self.chatgpt = next((x[0] for x in made if x and isinstance(x[0], ChatGPT)), None)
         for b, _ in self.list: b.artist = bool(self.chatgpt or self.openrouter)
-        self.remember, self.history = a.backend == "all" and not a.model, []
+        self.remember = a.backend == "all" and not a.model
+        self.chats, self.listed = Chats(None if a.no_save else a.chats or os.path.join(ROOT, *(("build", "mock-chats") if a.backend == "mock" else ("chats",)))), []
+        self.reset()
         want = [a.model] if a.model else []
         if self.remember and os.path.exists(self.STATE): want.append(open(self.STATE).read().strip())
         want += ["gpt-6.2-sol", "moonshotai/Kimi-K3.1-Pro", "claude-opus-5-6", "anthropic/claude-haiku-5.5"]
@@ -347,7 +401,22 @@ class Router:
             self.now = n
             os.makedirs(os.path.dirname(self.STATE), exist_ok=True)
             if self.remember: open(self.STATE, "w").write(self.list[n][1])
-    def reset(self): self.history = []
+    def reset(self, chat=None):
+        self.chat = chat or self.chats.new()
+        if self.chatgpt: self.chatgpt.thread = None  # its thread belongs to the chat we are leaving
+    def list_chats(self):
+        self.listed = self.chats.recent()  # the GBA answers with a place in this list
+        return [("*" if c["id"] == self.chat["id"] else " ") + self.chats.label(c) for c in self.listed]
+    def open(self, n):
+        """Switch to a saved chat, and to the model it last used if that is still on offer."""
+        if not 0 <= n < len(self.listed): return False
+        self.reset(self.listed[n]); names = [m for _, m in self.list]
+        if self.chat["model"] in names: self.use(names.index(self.chat["model"]))
+        return True
+    def delete(self, n):
+        if not 0 <= n < len(self.listed): return
+        c = self.listed[n]; self.chats.delete(c)
+        if c["id"] == self.chat["id"]: self.reset()
     def draw(self, prompt, stop):
         """For models that can only describe a picture: ChatGPT draws it if there is a plan, otherwise a Gemini image model."""
         yield ("status", "drawing")
@@ -363,9 +432,10 @@ class Router:
         if not got and not stop.is_set(): raise RuntimeError("no picture came back")
     def reply(self, text, stop):
         backend, model = self.list[self.now]
+        chat = self.chat; history = chat["messages"]  # held on to, so a reply that ends late still goes to its own chat
         said, held = "", ""
         try:
-            for x in backend.reply(model, self.history, text, stop):
+            for x in backend.reply(model, history, text, stop):
                 if isinstance(x, tuple):
                     if x[0] == "image": said += "[you showed a picture]"
                     yield x; continue
@@ -381,7 +451,10 @@ class Router:
             if held.startswith("<draw>"): said += "[you showed a picture]"; yield from self.draw(held[6:], stop)
             elif held: said += held; yield held
         finally:
-            self.history += [{"role": "user", "content": text}, {"role": "assistant", "content": said.strip() or "(no reply)"}]
+            history += [{"role": "user", "content": text}, {"role": "assistant", "content": said.strip() or Chats.NOTHING}]
+            chat["model"] = model
+            try: self.chats.save(chat)
+            except OSError as e: print("  could not save this chat:", e)
 
 
 class Session:
@@ -394,7 +467,7 @@ class Session:
             try: self.c.sendall(b)
             except OSError: self.stop.set()
     def answer(self, text):
-        done = threading.Event()
+        done, chat = threading.Event(), self.m.chat
         def beat():
             while not done.wait(0.2): self.tx(bytes([SYN]))
         threading.Thread(target=beat, daemon=True).start()
@@ -407,6 +480,7 @@ class Session:
                     else:
                         d = os.path.join(ROOT, "out", "pictures"); os.makedirs(d, exist_ok=True)
                         f = os.path.join(d, time.strftime("%Y%m%d-%H%M%S.png")); open(f, "wb").write(t[1])
+                        chat["pictures"].append([len(chat["messages"]) + 1, os.path.basename(f)])
                         self.tx(bytes([SO]) + gba_picture(t[1])); print(f"  picture saved to {f}, {time.time() - t0:.1f} s")
                     continue
                 t = ascii_only(t if out else t.lstrip())
@@ -417,22 +491,35 @@ class Session:
         done.set()
         self.tx(end + bytes([EOT]))
         if self.log: print(f"< {out}\n  first text {first or 0:.1f} s, total {time.time() - t0:.1f} s{', stopped' if self.stop.is_set() else ''}")
+    def show_chat(self):
+        pic = b""
+        for _, f in self.m.chat["pictures"][-1:]:
+            try: pic = bytes([SO]) + gba_picture(open(os.path.join(ROOT, "out", "pictures", os.path.basename(f)), "rb").read())
+            except (OSError, ValueError): pass  # the picture file is gone or damaged; the words are still here
+        self.tx(Chats.replay(self.m.chat, bool(pic)) + pic + bytes([EOT]))
     def cancel(self):
         self.stop.set()
         if self.job: self.job.join(15)
         self.stop.clear()
     def run(self):
-        self.m.reset(); buf, pick = b"", False
+        self.m.reset(); buf, pick = b"", 0
         name = lambda: self.tx(bytes([SOH]) + ascii_only(self.m.name)[:17].encode() + bytes([ETX]))
         while True:
             try: d = self.c.recv(4096)
             except OSError: d = b""
             if not d: break
             for b in d:
-                if pick: pick = False; self.cancel(); self.m.use(b - 32); name(); print("Model:", self.m.name)
+                if pick:
+                    self.cancel(); n = b - 32
+                    if pick == DC2: self.m.use(n); name(); print("Model:", self.m.name)
+                    elif pick == EM: self.m.delete(n)
+                    elif self.m.open(n): name(); self.show_chat(); print(f"Opened a saved chat, {len(self.m.chat['messages']) // 2} turns, model: {self.m.name}")
+                    else: name(); self.tx(bytes([NAK]) + b"- that chat is gone -" + bytes([EOT]))
+                    pick = 0
                 elif b == ENQ: name()
                 elif b == DC1: self.tx(bytes([GS]) + "\n".join(("*" if i == self.m.now else " ") + l for i, l in enumerate(self.m.labels()[:32])).encode() + bytes([ETX]))
-                elif b == DC2: pick = True
+                elif b in (DC2, DC4, EM): pick = b
+                elif b == DC3: self.cancel(); self.tx(bytes([GS]) + "\n".join(self.m.list_chats()).encode() + bytes([ETX]))
                 elif b == FF: self.cancel(); self.m.reset(); buf = b""
                 elif b == CAN: self.stop.set()
                 elif b == ETX:
@@ -449,9 +536,12 @@ def main():
     ap.add_argument("--backend", choices=("all", "chatgpt", "river", "anthropic", "openrouter", "openai-compatible", "mock"), default="all")
     ap.add_argument("--model"), ap.add_argument("--base-url"), ap.add_argument("--port", type=int, default=5480)
     ap.add_argument("--quiet", action="store_true", help="do not print the conversation")
+    ap.add_argument("--no-save", action="store_true", help="forget chats when the bridge stops")
+    ap.add_argument("--chats", metavar="DIR", help="where chats are saved (default: chats/ in this folder)")
     a = ap.parse_args()
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # so the temporary directory is removed
     load_keys(); model = Router(a)
+    print(f"Chats are saved in {model.chats.dir}" if model.chats.dir else "Chats are not saved")
     s = socket.create_server(("127.0.0.1", a.port))  # this Mac only
     print(f"{len(model.list)} models, using {model.name}. Waiting for the GBA on 127.0.0.1:{a.port}", flush=True)
     while True:

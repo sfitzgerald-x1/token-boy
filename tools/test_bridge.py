@@ -87,6 +87,17 @@ def test_nothing_set_up():
     finally: [setattr(B, n, k) for n, k in kinds.items()]
 
 
+def test_chats_stay_apart():
+    r = B.Router(argparse.Namespace(backend="mock", model=None, chats=None, no_save=True)); stop = threading.Event()
+    r.chatgpt = types.SimpleNamespace(thread="t"); say = lambda t: "".join(x for x in r.reply(t, stop))
+    say("one"); first = r.chat; late = r.reply("late", stop); next(late)
+    r.reset(); assert r.chatgpt.thread is None                      # the ChatGPT thread never carries over
+    list(late); assert not r.chat["messages"] and [m["content"] for m in first["messages"]][2] == "late"   # a reply that ends after the switch
+    say("two"); r.chatgpt.thread = "t"; assert [l[0] for l in r.list_chats()] == ["*", " "]
+    assert r.open(1) and r.chat is first and r.chatgpt.thread is None and not r.open(9)
+    r.list_chats(); r.delete(1); assert len(r.list_chats()) == 1 and r.chat["messages"] == []
+
+
 if __name__ == "__main__":
     for n, f in list(globals().items()):
         if n.startswith("test_"): f(); print("ok ", n)

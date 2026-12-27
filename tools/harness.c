@@ -10,7 +10,7 @@
 //   save:PATH write an mGBA save state
 //   want:N  run the next benchmark for N tokens
 //   profile:N:out.csv  single-step N million cycles, cycles per 4-byte PC bucket
-//   turn:N[:maxframes]  wait for N replies   shot:file.png   report   cycles:file.csv
+//   turn:N[:maxframes]  wait for N replies   shot:file.png   text  print the screen's words   report   cycles:file.csv
 #include <mgba/core/core.h>
 #include <mgba/core/log.h>
 #include <mgba/core/timing.h>
@@ -93,6 +93,9 @@ int main(int ac, char **av) {
         else if (!strcmp(av[i], "turn")) wait_field(offsetof(Report, turn), atoi(a), 1, max);
         else if (!strcmp(av[i], "shot")) {
             step(); shot(a);
+        } else if (!strcmp(av[i], "text")) {
+            for (int y = 0; y < 20; y++) { char l[31] = {0}; for (int x = 0; x < 30; x++) { int t = core->busRead16(core, 0x06003800 + y * 64 + x * 2) & 1023; l[x] = t < 95 ? t + 32 : ' '; } puts(l); }
+            puts("====");
         } else if (!strcmp(av[i], "record")) {
             static int id; char nm[512];
             for (int n = 0; n < atoi(a); n++) { step(); if (n % 6 == 0) { snprintf(nm, sizeof nm, "%s%04d.png", b, id++); shot(nm); } }

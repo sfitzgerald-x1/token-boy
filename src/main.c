@@ -301,9 +301,11 @@ static void menu_row(int y, const char *s, int pal) { // text after a tab is rig
     cell(0, y, 0, P_INPUT);
     if (pal == P_KEYSEL) box(1, y, 28, B_SEL);
 }
-static int pick(const char *title, const char *const *item, int n, int at) { // -1 = cancelled
+static int pick_del; // the next list also offers SELECT to delete
+static int pick(const char *title, const char *const *item, int n, int at) { // -1 = cancelled, -2 - i = delete item i
+    int del = pick_del; pick_del = 0;
     clear_rows(12, 20, P_INPUT);
-    text(1, 12, title, P_INPUT); text(1, 19, "A:choose  B:back", P_INPUT);
+    text(1, 12, title, P_INPUT); text(1, 19, del ? "A:open B:back SELECT:delete" : "A:choose  B:back", P_INPUT);
     for (int x = 0; x < 30; x++) DECO[12 * 32 + x] = D_PANELT | B_DECO << 12;
     for (int top = 0;;) {
         if (at < top) top = at;
@@ -314,6 +316,7 @@ static int pick(const char *title, const char *const *item, int n, int at) { // 
         do { wait_frame(); k = take_keys(); } while (!k);
         if (k & K_UP) at = (at + n - 1) % n;
         if (k & K_DOWN) at = (at + 1) % n;
+        if (del && k & K_SEL) return -2 - at;
         if (k & (K_B | K_SEL)) return -1;
         if (k & (K_A | K_START)) return at;
     }
@@ -321,6 +324,7 @@ static int pick(const char *title, const char *const *item, int n, int at) { // 
 static void go_online(void);
 static void new_chat(void);
 static void choose_model(void);
+static void saved_chats(void);
 static void view_picture(void);
 static int pic; // a picture is in video memory
 static void read_back(void) {
@@ -338,14 +342,15 @@ static void read_back(void) {
     scroll = 0;
 }
 static int menu(void) { // 1 = run the benchmark
-    enum { M_MODEL, M_PIC, M_BACK, M_IDEA, M_NEW, M_TEMP, M_NET, M_BENCH };
+    enum { M_MODEL, M_PIC, M_BACK, M_IDEA, M_NEW, M_CHATS, M_TEMP, M_NET, M_BENCH };
     for (int at = 0;;) {
-        const char *it[8]; u8 id[8]; int n = 0; char mb[32], tb[24];
+        const char *it[9]; u8 id[9]; int n = 0; char mb[32], tb[24];
 #define ITEM(i, s) (id[n] = i, it[n++] = s)
         if (online) { put_s(put_s(mb, "Model\t"), remote); ITEM(M_MODEL, mb); }
         else ITEM(M_NET, "Go online");
         if (pic) ITEM(M_PIC, "Last picture");
         ITEM(M_BACK, "Read back"); ITEM(M_IDEA, "Give me an idea"); ITEM(M_NEW, "New chat");
+        if (online) ITEM(M_CHATS, "Saved chats");
         if (online) ITEM(M_NET, "Use the model on this GBA");
         else { put_s(put_s(tb, "Randomness\t"), temp_names[temp_i]); ITEM(M_TEMP, tb); }
         ITEM(M_BENCH, "Benchmark this GBA");
@@ -359,6 +364,7 @@ static int menu(void) { // 1 = run the benchmark
             in_len = auto_sp = 0; for (const char *s = (online ? asks : qa ? questions : samples)[sample_i]; *s; s++) type(*s);
             sample_i = (sample_i + 1) % 6; return 0;
         case M_NEW: new_chat(); return 0;
+        case M_CHATS: saved_chats(); return 0;
         case M_TEMP: temp_i = (temp_i + 1) & 3; break;
         case M_NET: go_online(); return 0;
         case M_BENCH: return 1;
@@ -494,8 +500,8 @@ static int connect(void) {
     char c = ENQ;
     return rep.online = online = link_send(&c, 1) == 0 && hello(120);
 }
-static void choose_model(void) {
-    char c = DC1; const char *it[32]; int n = 0, at = 0, len = 0, on = 0;
+static int fetch_list(char c, const char **it) { // up to 32 lines from the bridge, into mlist; -1 = no answer
+    int n = 0, len = 0, on = 0;
     link_flush(); link_send(&c, 1);
     for (u32 end = frames + 180; frames != end && on < 2;) {
         int b = link_getc();
@@ -506,8 +512,15 @@ static void choose_model(void) {
         else if (b == '\n') { mlist[len++] = 0; if (n < 32) it[n++] = mlist + len; }
         else mlist[len++] = b;
     }
-    if (on < 2) { newline(); puts_t("- no answer from the bridge -", P_DIM); newline(); return; }
-    for (int i = 0; i < n; i++) if (it[i][0] == '*') at = i;
+    if (on == 2) return n;
+    newline(); puts_t("- no answer from the bridge -", P_DIM); newline();
+    return -1;
+}
+static int marked(const char *const *it, int n) { for (int i = 0; i < n; i++) if (it[i][0] == '*') return i; return -1; }
+static void choose_model(void) {
+    const char *it[32]; int n = fetch_list(DC1, it), at;
+    if (n < 0) return;
+    at = marked(it, n); if (at < 0) at = 0;
     at = pick("Which model?", it, n, at);
     if (at < 0) return;
     char m[2] = {DC2, 32 + at};
@@ -547,6 +560,47 @@ static int receive_picture(int show) { // draws it as it arrives, about 1.6 s
     pic = b >= 0; rep.pics++;
     if (show) picture_wait();
     return b >= 0;
+}
+static void clear_transcript(void) {
+    for (int l = 0; l < LINES; l++) for (int x = 0; x < COLS; x++) line[l][x] = 0;
+    cur = col = nlines = scroll = 0;
+}
+static void open_chat(int i) { // the bridge replays the conversation, then its last picture
+    char m[2] = {DC4, 32 + i};
+    text(1, 19, "opening...                 ", P_INPUT);
+    link_flush(); link_send(m, 2);
+    if (!hello(60 * 20)) { newline(); puts_t("- could not open that chat -", P_DIM); newline(); return; }
+    status("online");
+    clear_transcript(); pic = 0;
+    int b, pal = P_DIM;
+    while ((b = next_byte()) >= 0 && b != EOT) {
+        int p = b == RS ? P_USER : b == FS ? P_TEXT : b == SUB ? P_GOOD : b == NAK ? P_DIM : -1;
+        if (p >= 0) { pal = p; if (col) newline(); }
+        else if (b == SO) { if (!receive_picture(0)) break; }
+        else put(b, pal);
+    }
+    if (col) newline();
+    if (b != EOT) { puts_t("- link lost -", P_DIM); newline(); }
+}
+static void saved_chats(void) {
+    const char *it[32];
+    for (int at = 0;;) {
+        int n = fetch_list(DC3, it);
+        if (n < 0) return;
+        if (!it[0][0]) { newline(); puts_t("- no saved chats yet -", P_DIM); newline(); return; }
+        pick_del = 1;
+        int got = pick("SAVED CHATS", it, n, at < n ? at : n - 1);
+        if (got == -1) return;
+        if (got >= 0) { open_chat(got); return; }
+        at = -2 - got;
+        const char *sure[2] = {"Keep it", "Delete it for good"}; char t[32];
+        const char *s = it[at] + 1; int w = 0;
+        char *p = put_s(t, "Delete "); while (s[w] && s[w] != '\t') *p++ = s[w++]; put_s(p, "?");
+        if (pick(t, sure, 2, 0) != 1) continue;
+        char m[2] = {EM, 32 + at};
+        link_send(m, 2);
+        if (it[at][0] == '*') { clear_transcript(); pic = 0; new_chat(); } // it was the one on screen
+    }
 }
 static void go_online(void) {
     if (online) { online = rep.online = 0; status("ready"); newline(); puts_t(qa ? "- now on the GBA's own CPU: minutes per answer -" : "- now on the GBA's own CPU -", P_DIM); newline(); return; }

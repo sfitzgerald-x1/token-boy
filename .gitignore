@@ -1,5 +1,6 @@
 build/
 out/
+chats/
 third_party/
 .venv/
 __pycache__/

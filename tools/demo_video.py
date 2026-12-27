@@ -37,7 +37,7 @@ def record():
     port = "5641"; env = {**os.environ, "GBA_LINK_PORT": port, "GBA_REC": REC}
     if os.path.exists("build/last-model"): os.remove("build/last-model")
     log = open("build/demo-bridge.log", "w+")
-    b = subprocess.Popen([sys.executable, "tools/bridge.py", "--port", port, "--model", "gpt-6.3-astra"], stdout=log, stderr=subprocess.STDOUT)
+    b = subprocess.Popen([sys.executable, "tools/bridge.py", "--port", port, "--model", "gpt-6.3-astra", "--no-save"], stdout=log, stderr=subprocess.STDOUT)
     try:
         while "Waiting" not in open("build/demo-bridge.log").read(): time.sleep(0.3); assert b.poll() is None, "bridge died"
         import bridge as B

@@ -1,0 +1,28 @@
+#!/bin/bash
+# Start token-boy: the bridge to the hosted models, and the Game Boy Advance window. Closing the window stops both.
+#   ./token-boy                          every model you have access to
+#   ./token-boy --backend anthropic      just one of: river, anthropic, chatgpt, openrouter, mock
+#   ROM=out/stories15M-q4.gba ./token-boy        another local model
+cd "$(dirname "$0")" || exit 1
+ROM=${ROM:-rom/token-boy.gba}
+PLAYER=build/mgba-link/sdl/mgba
+PY=.venv/bin/python
+[ -x $PLAYER ] && $PY -c "import PIL" 2>/dev/null || ./setup || exit 1
+[ -f "$ROM" ] || { echo "No such ROM: $ROM"; exit 1; }
+if [ -z "$PORT" ]; then for PORT in {5480..5499}; do nc -z 127.0.0.1 $PORT 2>/dev/null || break; done; fi  # another copy may be running
+LOG=build/bridge-$PORT.log
+(umask 077; : > $LOG; exec $PY tools/bridge.py --port "$PORT" "$@") > $LOG 2>&1 & BRIDGE=$!
+trap 'kill $BRIDGE $TAIL 2>/dev/null' EXIT
+until grep -q "Waiting for the GBA" $LOG; do
+    if ! kill -0 $BRIDGE 2>/dev/null; then
+        wait $BRIDGE; code=$?; cat $LOG
+        [ $code = 3 ] || exit 1
+        echo "Starting with only the story model that runs on the GBA itself."; NONE=1; break
+    fi
+    sleep 0.2
+done
+unset RIVER_API_KEY ANTHROPIC_API_KEY OPENROUTER_API_KEY LLM_API_KEY  # only the bridge needs them
+[ -n "$NONE" ] || { cat $LOG; tail -n 0 -f $LOG & TAIL=$!; }
+[ -n "$NONE" ] || echo "Press / to type on this keyboard, Esc to go back to buttons."
+echo "Arrows move, X is A, Z is B, Enter is START, Backspace is SELECT (the menu)."
+GBA_LINK_PORT=$PORT $PLAYER -3 "$ROM"

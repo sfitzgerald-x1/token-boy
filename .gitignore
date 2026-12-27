@@ -1,0 +1,13 @@
+build/
+out/
+third_party/
+.venv/
+__pycache__/
+*.sav
+*.log
+.DS_Store
+# keys never belong in this repo
+.env
+.env.*
+*.key
+*.pem

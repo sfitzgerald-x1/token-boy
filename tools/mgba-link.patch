@@ -1,0 +1,23 @@
+--- a/src/platform/sdl/main.c
++++ b/src/platform/sdl/main.c
+@@ -200,6 +200,10 @@
+ }
+ #endif
+ 
++#ifdef GBA_LINK_DRIVER
++#include GBA_LINK_DRIVER
++#endif
++
+ int mSDLRun(struct mSDLRenderer* renderer, struct mArguments* args) {
+ 	struct mCoreThread thread = {
+ 		.core = renderer->core
+@@ -207,6 +211,9 @@
+ 	if (!mCoreLoadFile(renderer->core, args->fname)) {
+ 		return 1;
+ 	}
++#ifdef GBA_LINK_DRIVER
++	linkBridgeAttach(renderer->core);
++#endif
+ 	mCoreAutoloadSave(renderer->core);
+ 	mArgumentsApplyFileLoads(args, renderer->core);
+ #ifdef ENABLE_SCRIPTING

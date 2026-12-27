@@ -8,7 +8,7 @@ This is the real ROM running in an emulator; the console around it is an illustr
 
 - Talks to hosted models through a small bridge on your computer: River, Claude, a ChatGPT plan, or OpenRouter.
 - With no key at all, a tiny story model runs on the GBA's own CPU at about 9 tokens a second.
-- Model menu, pictures in 256 colours, word suggestions, and typing from your computer's keyboard.
+- Saved chats, a model menu, pictures in 256 colours, word suggestions, and typing from your computer's keyboard.
 
 ## Start
 
@@ -54,10 +54,20 @@ data retention on your Anthropic account.
 | START, SELECT | Enter, Backspace | send; open the menu |
 
 Press / to type on the Mac's keyboard: Enter sends, Tab takes the first word, Esc goes back to buttons. The menu has the model
-list, last picture, read back, ideas, new chat, the local story model and a benchmark.
+list, last picture, read back, ideas, new chat, saved chats, the local story model and a benchmark.
 
 Suggestions come from 7,000 words and 10,000 word pairs in the ROM. They cut button presses by 61% on 20 test messages
 (`tools/typing_cost.py`): 138 to 54 a message.
+
+## Saved chats
+
+Every chat with a hosted model is saved as you go. **Saved chats** in the menu lists the 32 most recent: A opens one and SELECT
+deletes it, after asking. An opened chat comes back with its text, its last picture and the model it used, and carries on from
+there. Long chats show their last 100 or so lines on the GBA; the whole chat stays in the file. The model is sent the last 20 messages.
+
+They are plain JSON files in `chats/`, readable only by you and ignored by git. `./token-boy --no-save` keeps nothing after you
+quit, though pictures are still kept in `out/pictures/`. Deleting a chat leaves its pictures there too. Chats with the story
+model on the GBA are not saved.
 
 ## Pictures
 
@@ -127,6 +137,7 @@ head dim 64, 48 layers x KV heads, vocab 32768, 32 MB ROM.
     make -j8        # ROMs into out/, and rom/token-boy.gba
     make test       # each ROM's benchmark in headless mGBA must match the host engine's hidden-state hash
 
+- `tools/test_chats.py` saves, reopens and deletes chats by working the ROM's menus in headless mGBA, with a mock model.
 - `tools/longrun.py stories260K-q8=620` checks parity past the context limit and writes per-token cycles.
 - `tools/fidelity.py` compares the integer engine with the float model.
 - `tools/profile.py` turns `harness ... profile:N:file` into a per-function cycle profile.

@@ -4,10 +4,10 @@ from multiprocessing import Pool
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import typing_cost as T
+import music, typing_cost as T
 REC, OUT, W, H, FPS = "build/demo.raw", "out/token-boy-demo.mp4", 2560, 1440, 30
-Q1, Q2, Q3 = "draw an ai living inside a game boy", "write a four line poem about it", "Once upon a time"
-Q4 = "draw a game boy scene with a character walking the woods on a snowy night"
+Q1, Q2 = "draw an ai living inside a game boy", "write a four line poem about it"
+Q3 = "draw a game boy scene with a character walking the woods on a snowy night"
 
 
 def buttons(msg):
@@ -44,16 +44,14 @@ def record():
         B.load_keys(); r = B.River(None).names; gpt = 9  # GPT models come first, then River's
         hop = gpt + r.index("moonshotai/Kimi-K3.1-Pro")  # Astra is first in the menu
         to = lambda way: ["press:SELECT", "frames:50", "press:A", "frames:70", *[f"press:{way}", "frames:5"] * hop, "frames:35", "press:A", "frames:80"]
-        s = ["online:1", "until:1:600", "pace:16667", "rec:2", "mark:Starts online, in the hosted chat", "frames:130",
+        s = ["online:1", "until:1:600", "pace:16667", "rec:2", "mark:The real ROM, running in an emulator", "frames:130",
              "mark:Typing with the buttons, L and R take the suggested words", *buttons(Q1), "frames:40", "press:START",
              "mark:GPT 6.3 Astra is drawing (sped up 16x)", "frames:60", "rec:32", "mode:4", "rec:2",
              "mark:+The picture arrives over the link port", "pics:1", "mark:+240 x 160 pixels, 256 colours", "frames:230", "mark:+Drawn by GPT 6.3 Astra", "press:B", "turn:1:3000", "frames:60",
              "mark:Changing model from the menu", *to("DOWN"),
              "mark:+Typing on the Mac's keyboard", "slow:^" + Q2, "frames:30", "kbd:|", "mark:+Kimi K3.1 Pro, on River", "turn:2:4000", "frames:330",
-             "mark:Now the model on the GBA itself, no network", "press:SELECT", "frames:40", *["press:DOWN", "frames:4"] * 5, "frames:25", "press:A", "frames:60",
-             "mark:+A tiny story model on the GBA's own CPU", "slow:" + Q3, "frames:25", "kbd:|", "mark:+In real time, about 9 tokens a second", "ntok:100:3000", "press:B", "until:1:600", "frames:40",
-             "mark:Back online, and back to Astra", "press:SELECT", "frames:40", "press:A", "frames:70", *to("UP"),
-             "mark:+One more picture", "slow:" + Q4, "frames:30", "kbd:|", "mark:GPT 6.3 Astra is drawing (sped up 16x)", "frames:60", "rec:32", "mode:4", "rec:2",
+             "mark:Back to Astra", *to("UP"),
+             "mark:+One more picture", "slow:" + Q3, "frames:30", "kbd:|", "mark:GPT 6.3 Astra is drawing (sped up 16x)", "frames:60", "rec:32", "mode:4", "rec:2",
              "mark:+A walk in the snowy woods, by GPT 6.3 Astra", "pics:2", "frames:420", "report"]
         p = subprocess.run(["build/harness", "rom/token-boy.gba", *s], env=env); print("harness exit", p.returncode)
     finally: b.terminate(); b.wait()
@@ -139,7 +137,7 @@ def card(lines, secs):
     im = Image.new("RGB", (W, H), (12, 12, 16)); d = ImageDraw.Draw(im); y = H // 2 - sum(s + 50 for _, s, _ in lines) // 2 + 40
     for t, s, c in lines: d.text((W // 2, y), t, c, font(s), anchor="mm"); y += s + 50
     return [im.tobytes()] * int(secs * FPS)
-ZOOM = 1.6
+ZOOM, LEAD, END = 1.6, 1.5, 4.5  # seconds held at the start, and for the end card
 def plan():
     n = os.path.getsize(REC) // (4 + 240 * 160 * 4); marks = [l.rstrip("\n").split("\t") for l in open(REC + ".marks")]; j, z, out = -1, 1.0, []
     for i in range(n):
@@ -149,17 +147,26 @@ def plan():
         out.append((i, cap.lstrip("+"), z))
     return out
 def render():
-    frames = plan()
-    ff = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-", "-c:v", "libx264", "-crf", "25", "-preset", "slow", "-vf", "scale=1920:1080:flags=lanczos", "-pix_fmt", "yuv420p", "-movflags", "+faststart", OUT], stdin=subprocess.PIPE)
+    frames = plan(); frames = frames[:1] * int(LEAD * FPS) + frames   # hold on the console before anything happens
+    ff = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-", "-c:v", "libx264", "-crf", "27", "-preset", "slow", "-vf", "scale=1920:1080:flags=lanczos", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "build/silent.mp4"], stdin=subprocess.PIPE)
     w, g, t = (240, 238, 250), (160, 156, 190), (120, 220, 200)
-    for f in card([("token-boy", 150, w), ("Chatting with AI on a Game Boy Advance", 84, t), ("The real ROM running in an emulator. The console around it is an illustration.", 48, g)], 3.5): ff.stdin.write(f)
     with Pool(8) as p:
         for f in p.imap(render_one, frames, 8): ff.stdin.write(f)
-    for f in card([("token-boy", 130, w), ("Bring a River key, an Anthropic key or a signed-in Codex", 64, t), ("Pictures, a model menu, word suggestions, and a tiny story model on the GBA itself", 48, g), ("github.com/sfitzgerald-x1/token-boy", 60, w)], 4.5): ff.stdin.write(f)
-    ff.stdin.close(); print("ffmpeg exit", ff.wait(), len(frames), "frames,", round(len(frames) / FPS + 8, 1), "seconds")
+    for f in card([("token-boy", 130, w), ("Pictures, a model menu, word suggestions,", 60, t), ("and a tiny story model on the GBA itself", 60, t), ("github.com/sfitzgerald-x1/token-boy", 60, w)], END): ff.stdin.write(f)
+    ff.stdin.close(); code = ff.wait(); total = len(frames) / FPS + END; print("ffmpeg exit", code, len(frames), "frames,", round(total, 1), "seconds")
+    return code or sound(OUT, os.environ.get("SONG", "night"), total)
+
+
+def sound(out, song, total):
+    """Add the music to build/silent.mp4, following the scenes."""
+    scenes, kinds = [(0, "intro")], {"Typing with": "verse", "GPT": "wait", "+240": "lift", "Changing": "verse", "+Kimi": "lift", "Back to": "verse", "+A walk": "snow"}
+    for f, c in (l.rstrip("\n").split("\t") for l in open(REC + ".marks")): scenes += [(LEAD + int(f) / FPS, k) for s, k in kinds.items() if c.startswith(s)]
+    wav = f"build/music-{song}.wav"; print(f"{song}: {music.write(wav, song, total, scenes + [(total - END, 'end')]):.0f} beats a minute")
+    r = subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", "build/silent.mp4", "-i", wav, "-c:v", "copy", "-af", "loudnorm=I=-18:TP=-2:LRA=11", "-ar", "48000", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", out])
+    print("sound exit", r.returncode); return r.returncode
 
 
 if __name__ == "__main__":
     what = sys.argv[1:] or ["record", "render"]
     if "record" in what and record(): sys.exit(1)
-    if "render" in what: render()
+    if "render" in what: sys.exit(render())

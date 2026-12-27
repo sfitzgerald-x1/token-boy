@@ -2,9 +2,9 @@
 
 Chat with AI models on a Game Boy Advance. Ask for a picture and it draws one on the GBA's screen.
 
-[![A character walking through snowy woods, drawn by GPT on the GBA screen](docs/img/demo.gif)](docs/token-boy-demo.mp4)
+![A character walking through snowy woods, drawn by GPT on the GBA screen](docs/img/demo.gif)
 
-**[Watch the full demo with sound](docs/token-boy-demo.mp4)** (69 seconds). It is the real ROM running in an emulator; the console around it is an illustration.
+This is the real ROM running in an emulator; the console around it is an illustration.
 
 - Talks to hosted models through a small bridge on your computer: River, Claude, a ChatGPT plan, or OpenRouter.
 - With no key at all, a tiny story model runs on the GBA's own CPU at about 9 tokens a second.
@@ -136,4 +136,4 @@ head dim 64, 48 layers x KV heads, vocab 32768, 32 MB ROM.
 
 MIT licensed. The ROM contains the TinyStories models from Andrej Karpathy's [llama2.c](https://github.com/karpathy/llama2.c)
 (MIT). [mGBA](https://github.com/mgba-emu/mgba) (MPL 2.0) is downloaded and built by `./setup`, not included here. The console
-picture was generated with GPT, and the demo's music is original, written in code in `tools/music.py`. Not affiliated with or endorsed by Nintendo; Game Boy Advance is its trademark.
+picture was generated with GPT. Not affiliated with or endorsed by Nintendo; Game Boy Advance is its trademark.

@@ -4,7 +4,7 @@ Chat with AI models on a Game Boy Advance. Ask for a picture and it draws one on
 
 ![A character walking through snowy woods, drawn by GPT on the GBA screen](docs/img/demo.gif)
 
-This is the real ROM running in an emulator; the console around it is an illustration.
+This is the real ROM running in an emulator; the console around it is an illustration, and the wait of about 30 seconds for the picture is cut short.
 
 - Talks to hosted models through a small bridge on your computer: River, Claude, a ChatGPT plan, or OpenRouter.
 - With no key at all, a tiny story model runs on the GBA's own CPU at about 9 tokens a second.

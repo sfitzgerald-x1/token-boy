@@ -120,19 +120,13 @@ def screen(i):
     n = 4 + 240 * 160 * 4
     with open(REC, "rb") as f: f.seek(i * n); r = f.read(n)
     return int.from_bytes(r[:4], "little"), np.frombuffer(r, "u1", offset=4).reshape(160, 240, 4)[:, :, :3]
-def caption(im, cap):
-    if not cap: return im
-    if cap not in SHOT:
-        f = font(46); w = int(f.getlength(cap)) + 80; p = Image.new("RGBA", (w, 84)); d = ImageDraw.Draw(p)
-        d.rounded_rectangle((0, 0, w - 1, 83), 42, (12, 12, 18, 225)); d.text((w // 2, 41), cap, (244, 242, 250), f, anchor="mm"); SHOT[cap] = p
-    p = SHOT[cap]; im.paste(p, ((W - p.width) // 2, H - 100), p); return im
 def render_one(a):
-    i, cap, zoom = a; keys, px = screen(i)
+    i, zoom = a; keys, px = screen(i)
     im = base(keys).copy(); x, y = SHOT["at"]; im[y:y + 160 * K, x:x + 240 * K] = lcd(px); im = Image.fromarray(im)
     if zoom > 1.001:
-        w, h = W / zoom, H / zoom; t = (zoom - 1) / (ZOOM - 1); cx, cy = W / 2 + (x + 120 * K - W / 2) * t, H / 2 + (y + 80 * K + 30 - H / 2) * t
+        w, h = W / zoom, H / zoom; t = (zoom - 1) / (ZOOM - 1); cx, cy = W / 2 + (x + 120 * K - W / 2) * t, H / 2 + (y + 80 * K - H / 2) * t
         l, u = min(max(cx - w / 2, 0), W - w), min(max(cy - h / 2, 0), H - h); im = im.resize((W, H), Image.LANCZOS, (l, u, l + w, u + h))
-    return caption(im, cap).tobytes()
+    return im.tobytes()
 def card(lines, secs):
     im = Image.new("RGB", (W, H), (12, 12, 16)); d = ImageDraw.Draw(im); y = H // 2 - sum(s + 50 for _, s, _ in lines) // 2 + 40
     for t, s, c in lines: d.text((W // 2, y), t, c, font(s), anchor="mm"); y += s + 50
@@ -142,11 +136,12 @@ def plan():
     n = os.path.getsize(REC) // (4 + 240 * 160 * 4); marks = [l.rstrip("\n").split("\t") for l in open(REC + ".marks")]; j, z, out = -1, 1.0, []
     for i in range(n):
         while j + 1 < len(marks) and int(marks[j + 1][0]) <= i: j += 1
-        cap = marks[j][1] if j >= 0 else ""; close = cap.startswith("+")
+        close = j >= 0 and marks[j][1].startswith("+")
         z += ((ZOOM if close else 1.0) - z) * 0.11      # ease the camera in and out
-        out.append((i, cap.lstrip("+"), z))
+        out.append((i, z))
     return out
 def render():
+    """The marks name the scenes: they steer the camera and the music, and are not shown."""
     frames = plan(); frames = frames[:1] * int(LEAD * FPS) + frames   # hold on the console before anything happens
     ff = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-", "-c:v", "libx264", "-crf", "27", "-preset", "slow", "-vf", "scale=1920:1080:flags=lanczos", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "build/silent.mp4"], stdin=subprocess.PIPE)
     w, g, t = (240, 238, 250), (160, 156, 190), (120, 220, 200)
